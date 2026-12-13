@@ -9,8 +9,13 @@ export function makeStore(connectionString) {
       await pool.query(`CREATE TABLE IF NOT EXISTS sim_releases (id text PRIMARY KEY, manifest jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE IF NOT EXISTS sim_payments (session_id uuid NOT NULL, request_id text NOT NULL, payload text NOT NULL, status text NOT NULL, release_id text NOT NULL REFERENCES sim_releases(id), PRIMARY KEY(session_id,request_id));
       CREATE TABLE IF NOT EXISTS sim_events (id bigserial PRIMARY KEY, session_id uuid NOT NULL, request_id text NOT NULL, outcome text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());`);
+      await pool.query(`CREATE TABLE IF NOT EXISTS sim_evidence (id bigserial PRIMARY KEY, release_id text, candidate jsonb NOT NULL, verification jsonb NOT NULL, code_hashes jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE IF NOT EXISTS sim_attestations (release_id text PRIMARY KEY REFERENCES sim_releases(id), signature text NOT NULL);`);
     },
-    async register(release) { if(!release.passed) throw new Error("Release gate blocked candidate"); await pool.query("INSERT INTO sim_releases(id,manifest) VALUES($1,$2) ON CONFLICT DO NOTHING",[release.id,release.manifest]); },
+    async recordEvidence(releaseId,candidate,verification,hashes) { const r=await pool.query("INSERT INTO sim_evidence(release_id,candidate,verification,code_hashes) VALUES($1,$2,$3,$4) RETURNING id",[releaseId,candidate,verification,hashes]);return String(r.rows[0].id); },
+    async evidence(id) { const r=await pool.query("SELECT id,release_id,candidate,verification,code_hashes,created_at FROM sim_evidence WHERE id=$1",[id]);return r.rows[0]; },
+    async register(release,signature) { if(!release.passed) throw new Error("Release gate blocked candidate"); const c=await pool.connect();try {await c.query("BEGIN"); await c.query("INSERT INTO sim_releases(id,manifest) VALUES($1,$2) ON CONFLICT DO NOTHING",[release.id,release.manifest]);await c.query("INSERT INTO sim_attestations(release_id,signature) VALUES($1,$2) ON CONFLICT (release_id) DO NOTHING",[release.id,signature]);await c.query("COMMIT");} catch(e){await c.query("ROLLBACK");throw e;} finally{c.release();} },
+    async attestation(id) {const r=await pool.query("SELECT signature FROM sim_attestations WHERE release_id=$1",[id]);return r.rows[0]?.signature;},
     async submit(session, release, request) {
       const client=await pool.connect();
       try {

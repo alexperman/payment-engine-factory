@@ -1,14 +1,24 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { makeReleases } from "./releases.js";
+import { makeReleases, makeControl, attest, validAttestation } from "./releases.js";
 import { makeStore } from "./store.js";
+import { replay } from "../engine/checker.js";
 
-export async function startServer({ connectionString=process.env.DATABASE_URL, port=Number(process.env.PORT || 3000), host="0.0.0.0" }={}) {
+export async function startServer({ connectionString=process.env.DATABASE_URL, attestationKey=process.env.RELEASE_ATTESTATION_KEY, port=Number(process.env.PORT || 3000), host="0.0.0.0" }={}) {
+  if(!attestationKey || Buffer.byteLength(attestationKey)<32) throw new Error("RELEASE_ATTESTATION_KEY must have at least 32 bytes");
   const store=makeStore(connectionString); await store.init();
   const releases=await makeReleases();
-  for(const release of releases) if(release.passed) await store.register(release);
-  const approved=new Map(releases.filter(x=>x.passed).map(x=>[x.id,x]));
+  for(const release of releases) {
+    release.evidenceId=await store.recordEvidence(release.id,release.manifest.program,release.manifest.verification,release.manifest.fileHashes);
+    if(release.passed) {
+      await store.register(release,attest(release.id,attestationKey));
+      release.attested=validAttestation(release.id,await store.attestation(release.id),attestationKey);
+    }
+  }
+  const control=makeControl(releases);
+  control.evidenceId=await store.recordEvidence(null,control.program,control.verification,releases[0].manifest.fileHashes);
+  const approved=new Map(releases.filter(x=>x.passed && x.attested).map(x=>[x.id,x]));
   const html=await readFile(new URL("../web/index.html",import.meta.url));
   const server=http.createServer(async(req,res)=> {
     const json=(code,data)=>{res.writeHead(code,{"content-type":"application/json","cache-control":"no-store"});res.end(JSON.stringify(data));};
@@ -16,7 +26,15 @@ export async function startServer({ connectionString=process.env.DATABASE_URL, p
       const url=new URL(req.url,"http://localhost");
       if(req.method==="GET" && url.pathname==="/") {res.writeHead(200,{"content-type":"text/html; charset=utf-8"});res.end(html);return;}
       if(req.method==="GET" && url.pathname==="/health") {json(200,{ok:true,simulation:true});return;}
-      if(req.method==="GET" && url.pathname==="/api/releases") {json(200,{releases});return;}
+      if(req.method==="GET" && url.pathname==="/api/releases") {json(200,{releases,control});return;}
+      const evidenceMatch=url.pathname.match(/^\/api\/evidence\/(\d+)(\/replay)?$/);
+      if(req.method==="GET" && evidenceMatch) {
+        const evidence=await store.evidence(evidenceMatch[1]); if(!evidence) {json(404,{error:"Evidence not found"});return;}
+        if(!evidenceMatch[2]) {json(200,evidence);return;}
+        if(!evidence.verification.counterexample?.trace) {json(409,{error:"No counterexample to replay"});return;}
+        if(evidence.code_hashes["engine/checker.js"]!==releases[0].manifest.fileHashes["engine/checker.js"] || evidence.code_hashes["engine/interpreter.js"]!==releases[0].manifest.fileHashes["engine/interpreter.js"]) {json(409,{error:"Replay requires the original verifier and interpreter"});return;}
+        json(200,{evidenceId:evidenceMatch[1],result:replay(evidence.candidate,evidence.verification.counterexample.trace)});return;
+      }
       if(req.method==="POST" && url.pathname==="/api/session") {json(201,{session:randomUUID()});return;}
       const match=url.pathname.match(/^\/api\/session\/([0-9a-f-]{36})(?:\/(payments))?$/);
       if(!match) {json(404,{error:"Not found"});return;}
