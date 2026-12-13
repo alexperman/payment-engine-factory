@@ -11,8 +11,11 @@ export function payload(request) { return JSON.stringify([request.amount, reques
 export function decide(program, prior, request) {
   const fingerprint = payload(request);
   const valid = typeof request.id === "string" && request.id.length > 0 && request.id.length <= 80 && Number.isSafeInteger(request.amount) && request.amount > 0 && typeof request.debtor === "string" && !!request.debtor && typeof request.creditor === "string" && !!request.creditor;
-  const action = actionFor(program, {"changed-payload":!!prior && prior.payload !== fingerprint, "recorded":!!prior, "invalid":!valid, "bank-failure":request.fail === true, "otherwise":true});
+  if(request.reconcile === true && !prior) return {status:"not-found", save:false};
+  const action = actionFor(program, {"changed-payload":!!prior && prior.payload !== fingerprint, "recorded-unknown-and-reconcile":!!prior && prior.client_state === "outcome-unknown" && request.reconcile === true, "recorded-unknown":!!prior && prior.client_state === "outcome-unknown", "recorded":!!prior, "invalid":!valid, "bank-failure":request.fail === true, "otherwise":true});
   if (action === "conflict") return {status:"conflict", save:false};
+  if (action === "reconcile") return request.lost ? {status:"outcome-unknown",save:false} : {status:prior.status, save:false, reconcile:true};
+  if (action === "wait-unknown") return {status:"outcome-unknown", save:false};
   if (action === "replay") return {status:prior.status, save:false};
   if (action === "reject-invalid") return {status:"invalid", save:false};
   if (action === "reject-bank") return {status:"rejected", save:true, payload:fingerprint};

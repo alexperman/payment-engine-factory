@@ -1,10 +1,15 @@
 const mapping = { "changed-payload":"conflict", "recorded":"replay", "invalid":"reject-invalid", "bank-failure":"reject-bank", "otherwise":"accept" };
 export function generate(spec) {
   const invariants=["one-settlement-per-id", "replay-original-outcome", "changed-payload-conflicts", "failure-never-settles", "durable-after-restart"];
-  if (spec.version !== "simulation-state-machine/1.0.0" || JSON.stringify(spec.states)!==JSON.stringify(["unseen","accepted","rejected"]) || JSON.stringify(spec.invariants)!==JSON.stringify(invariants) || JSON.stringify(spec.transitions) !== JSON.stringify(Object.entries(mapping).map(([when,action]) => ({when,action})))) throw new Error("Unsupported state machine");
+  const unknown = spec.states.includes("outcome-unknown");
+  const allowed={...mapping,"recorded-unknown-and-reconcile":"reconcile","recorded-unknown":"wait-unknown"};
+  const expectedStates=unknown?["unseen","accepted","rejected","outcome-unknown"]:["unseen","accepted","rejected"];
+  const expectedInvariants=unknown?[...invariants,"unknown-until-reconciled"]:invariants;
+  const required=unknown?["changed-payload","recorded-unknown-and-reconcile","recorded-unknown","recorded","invalid","bank-failure","otherwise"]:Object.keys(mapping);
+  if(typeof spec.version!=="string" || JSON.stringify(spec.states)!==JSON.stringify(expectedStates) || JSON.stringify(spec.invariants)!==JSON.stringify(expectedInvariants) || JSON.stringify(spec.transitions.map(t=>t.when))!==JSON.stringify(required) || spec.transitions.some(t=>allowed[t.when]!==t.action)) throw new Error("Unsupported state machine");
   const table = spec.transitions.map(t => [t.when, t.action]);
   return [
-    { kind:"ordered-rules/1", rules: spec.transitions.map(t => ({...t})) },
-    { kind:"decision-table/1", conditions: table.map(t => t[0]), actions: table.map(t => t[1]) }
+    { kind:"ordered-rules/1", unknown, rules: spec.transitions.map(t => ({...t})) },
+    { kind:"decision-table/1", unknown, conditions: table.map(t => t[0]), actions: table.map(t => t[1]) }
   ];
 }

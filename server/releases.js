@@ -1,20 +1,21 @@
 import { readFile } from "node:fs/promises";
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, sign, verify as verifySignature } from "node:crypto";
 import { generate } from "../engine/generator.js";
 import { verify } from "../engine/checker.js";
 const hash = value => createHash("sha256").update(value).digest("hex");
-const boundFiles = ["engine/spec.json","engine/generator.js","engine/interpreter.js","engine/checker.js","server/releases.js","server/store.js","server/http.js","server/start.js","package.json","package-lock.json"];
-export function attest(id,key) { if(!key || Buffer.byteLength(key)<32) throw new Error("RELEASE_ATTESTATION_KEY must have at least 32 bytes"); return createHmac("sha256",key).update(`simulation-release/2:${id}`).digest("hex"); }
-export function validAttestation(id,signature,key) { const expected=Buffer.from(attest(id,key),"hex"); if(typeof signature!=="string" || !/^[0-9a-f]{64}$/.test(signature)) return false; return timingSafeEqual(expected,Buffer.from(signature,"hex")); }
-export async function makeReleases() {
+const boundFiles = ["engine/spec.json","engine/spec-unknown.json","engine/generator.js","engine/interpreter.js","engine/checker.js","server/releases.js","server/store.js","server/http.js","server/start.js","package.json","package-lock.json"];
+export function publicKey(key) { return createPublicKey(createPrivateKey(Buffer.from(key,"base64").toString("utf8"))).export({type:"spki",format:"pem"}).toString(); }
+export function attest(id,key) { const privateKey=createPrivateKey(Buffer.from(key,"base64").toString("utf8"));if(privateKey.asymmetricKeyType!=="ed25519")throw Error("Expected an Ed25519 key");return sign(null,Buffer.from(`simulation-release/2:${id}`),privateKey).toString("base64"); }
+export function validAttestation(id,signature,key) { try {return verifySignature(null,Buffer.from(`simulation-release/2:${id}`),publicKey(key),Buffer.from(signature,"base64"));} catch {return false;} }
+export async function makeReleases(signingKey) {
   const fileHashes={};
   for(const file of boundFiles) fileHashes[file]=hash(await readFile(new URL(`../${file}`,import.meta.url)));
-  const spec=JSON.parse(await readFile(new URL("../engine/spec.json",import.meta.url),"utf8"));
-  return generate(spec).map(program => {
-    const result=verify(program);
-    const manifest={schema:"simulation-release/2",specVersion:spec.version,program,fileHashes,node:process.versions.node,verification:result};
+  const specs=await Promise.all(["engine/spec.json","engine/spec-unknown.json"].map(async file=>JSON.parse(await readFile(new URL(`../${file}`,import.meta.url),"utf8"))));
+  return specs.flatMap(spec=>generate(spec).map(program => {
+    const result=verify(program,spec.states.includes("outcome-unknown"));
+    const manifest={schema:"simulation-release/2",specVersion:spec.version,program,fileHashes,node:process.versions.node,signerKeyFingerprint:signingKey ? hash(publicKey(signingKey)) : null,verification:result};
     return {id:hash(JSON.stringify(manifest)),manifest,passed:result.passed};
-  });
+  }));
 }
 export function makeControl(releases) {
   const program=structuredClone(releases[0].manifest.program); program.rules[0].action="accept";

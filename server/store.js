@@ -11,6 +11,7 @@ export function makeStore(connectionString) {
       CREATE TABLE IF NOT EXISTS sim_events (id bigserial PRIMARY KEY, session_id uuid NOT NULL, request_id text NOT NULL, outcome text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());`);
       await pool.query(`CREATE TABLE IF NOT EXISTS sim_evidence (id bigserial PRIMARY KEY, release_id text, candidate jsonb NOT NULL, verification jsonb NOT NULL, code_hashes jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE IF NOT EXISTS sim_attestations (release_id text PRIMARY KEY REFERENCES sim_releases(id), signature text NOT NULL);`);
+      await pool.query("ALTER TABLE sim_payments ADD COLUMN IF NOT EXISTS client_state text");
     },
     async recordEvidence(releaseId,candidate,verification,hashes) { const r=await pool.query("INSERT INTO sim_evidence(release_id,candidate,verification,code_hashes) VALUES($1,$2,$3,$4) RETURNING id",[releaseId,candidate,verification,hashes]);return String(r.rows[0].id); },
     async evidence(id) { const r=await pool.query("SELECT id,release_id,candidate,verification,code_hashes,created_at FROM sim_evidence WHERE id=$1",[id]);return r.rows[0]; },
@@ -22,18 +23,19 @@ export function makeStore(connectionString) {
         await client.query("BEGIN");
         // Serializes first submissions as well as retries for one session/ID.
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",[`${session}:${request.id}`]);
-        const found=await client.query("SELECT payload,status,release_id FROM sim_payments WHERE session_id=$1 AND request_id=$2",[session,request.id]);
+        const found=await client.query("SELECT payload,status,release_id,client_state FROM sim_payments WHERE session_id=$1 AND request_id=$2",[session,request.id]);
         const prior=found.rows[0];
         if(prior && prior.release_id!==release.id) throw new Error("Payment belongs to a different release");
         const result=decide(release.manifest.program,prior,request);
-        if(result.save) await client.query("INSERT INTO sim_payments(session_id,request_id,payload,status,release_id) VALUES($1,$2,$3,$4,$5)",[session,request.id,result.payload,result.status,release.id]);
+        if(result.save) await client.query("INSERT INTO sim_payments(session_id,request_id,payload,status,release_id,client_state) VALUES($1,$2,$3,$4,$5,$6)",[session,request.id,result.payload,result.status,release.id,release.manifest.program.unknown && request.lost ? "outcome-unknown" : result.status]);
+        if(result.reconcile) await client.query("UPDATE sim_payments SET client_state=status WHERE session_id=$1 AND request_id=$2",[session,request.id]);
         await client.query("INSERT INTO sim_events(session_id,request_id,outcome) VALUES($1,$2,$3)",[session,request.id,result.status]);
         await client.query("COMMIT");
-        return {response:request.lost ? "lost" : result.status};
+        return {response:request.lost && result.save ? (release.manifest.program.unknown ? "outcome-unknown" : "lost") : result.status};
       } catch(error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
     },
     async history(session) {
-      const payments=await pool.query("SELECT request_id,status,release_id FROM sim_payments WHERE session_id=$1 ORDER BY request_id",[session]);
+      const payments=await pool.query("SELECT request_id,status,client_state,release_id FROM sim_payments WHERE session_id=$1 ORDER BY request_id",[session]);
       const events=await pool.query("SELECT request_id,outcome FROM sim_events WHERE session_id=$1 ORDER BY id",[session]);
       return {payments:payments.rows,events:events.rows};
     },
