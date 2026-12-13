@@ -13,7 +13,7 @@ const post=(url,data={})=>get(url,{method:'POST',headers:{'content-type':'applic
 const result=document.querySelector('#result'), box=document.querySelector('#releases'), evidence=document.querySelector('#evidence');
 try {
  const {releases,control}=await get('/api/releases'); box.textContent='';
- releases.forEach(r=>{const p=document.createElement('p');p.textContent=`${r.manifest.program.kind} — ${r.passed && r.attested?'VERIFIED & ATTESTED':'BLOCKED'} · ${r.manifest.verification.checked} traces · evidence #${r.evidenceId}`;box.append(p);});
+ releases.forEach(r=>{const p=document.createElement('p');p.textContent=`${r.manifest.program.kind} — ${r.passed && r.attested?'VERIFIED & ATTESTED':'BLOCKED'} · ${r.manifest.verification.checked} traces · `;const link=document.createElement('a');link.href=`/api/evidence/${r.evidenceId}`;link.textContent=`evidence #${r.evidenceId}`;p.append(link);box.append(p);});const manifest=document.createElement('a');manifest.href='/api/releases';manifest.textContent='View release manifests and fingerprints ↗';box.append(manifest);
  const release=releases.find(r=>r.passed && r.attested);
  document.querySelector('#replay').onclick=async()=>{try{evidence.textContent=JSON.stringify(await get(`/api/evidence/${control.evidenceId}/replay`),null,2)}catch(e){evidence.textContent=e.message}};
  document.querySelectorAll('[data-case]').forEach(b=>b.onclick=async()=>{try{
