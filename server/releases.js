@@ -3,10 +3,12 @@ import { createHash, createPrivateKey, createPublicKey, sign, verify as verifySi
 import { generate } from "../engine/generator.js";
 import { verify } from "../engine/checker.js";
 const hash = value => createHash("sha256").update(value).digest("hex");
-const boundFiles = ["engine/spec.json","engine/spec-unknown.json","engine/generator.js","engine/interpreter.js","engine/checker.js","server/releases.js","server/store.js","server/http.js","server/start.js","package.json","package-lock.json"];
+const boundFiles = ["engine/spec.json","engine/spec-unknown.json","engine/generator.js","engine/interpreter.js","engine/checker.js","server/releases.js","server/store.js","server/auth.js","server/http.js","server/start.js","package.json","package-lock.json"];
 export function publicKey(key) { return createPublicKey(createPrivateKey(Buffer.from(key,"base64").toString("utf8"))).export({type:"spki",format:"pem"}).toString(); }
 export function attest(id,key) { const privateKey=createPrivateKey(Buffer.from(key,"base64").toString("utf8"));if(privateKey.asymmetricKeyType!=="ed25519")throw Error("Expected an Ed25519 key");return sign(null,Buffer.from(`simulation-release/2:${id}`),privateKey).toString("base64"); }
 export function validAttestation(id,signature,key) { try {return verifySignature(null,Buffer.from(`simulation-release/2:${id}`),publicKey(key),Buffer.from(signature,"base64"));} catch {return false;} }
+export function canonical(manifest) {return JSON.stringify(manifest,(_k,v)=>v && typeof v==='object' && !Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))):v);}
+export function signPromotion(manifest,key) {return sign(null,Buffer.from(canonical(manifest)),createPrivateKey(Buffer.from(key,'base64').toString('utf8'))).toString('base64');}
 export async function makeReleases(signingKey) {
   const fileHashes={};
   for(const file of boundFiles) fileHashes[file]=hash(await readFile(new URL(`../${file}`,import.meta.url)));

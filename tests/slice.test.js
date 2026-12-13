@@ -1,11 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { makeReleases, attest, validAttestation } from "../server/releases.js";
+import { makeReleases, attest, validAttestation, canonical } from "../server/releases.js";
 import { verify, replay } from "../engine/checker.js";
 import { startServer } from "../server/http.js";
 import { generate } from "../engine/generator.js";
 import { readFile } from "node:fs/promises";
 import { generateKeyPairSync, createPublicKey, verify as verifySignature } from "node:crypto";
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import pg from 'pg';
 const pair=generateKeyPairSync('ed25519');
 const key=Buffer.from(pair.privateKey.export({type:'pkcs8',format:'pem'})).toString('base64');
 
@@ -26,7 +31,8 @@ test("changed or unsupported invariants cannot silently pass",async()=>{
 });
 
 test("database gate, retry, concurrency and restart recovery",{skip:!process.env.TEST_DATABASE_URL},async()=>{
- let app=await startServer({connectionString:process.env.TEST_DATABASE_URL,attestationKey:key,port:0,host:"127.0.0.1"});
+ const reviewToken='testing-owner-access-key-01234567890123456789', origin='http://review.test';
+ let app=await startServer({connectionString:process.env.TEST_DATABASE_URL,attestationKey:key,reviewToken,origin,port:0,host:"127.0.0.1"});
  let base=`http://127.0.0.1:${app.server.address().port}`;
  const get=async(path,body)=>{const response=await fetch(base+path,body?{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}:{});return {status:response.status,data:await response.json()};};
  try {
@@ -42,7 +48,7 @@ test("database gate, retry, concurrency and restart recovery",{skip:!process.env
   const submit=(p,id=release)=>get(`/api/session/${session}/payments`,{releaseId:id,payment:p});
   assert.equal((await submit(payment,"unapproved")).status,403);
   assert.equal((await submit({...payment,lost:true})).data.response,"lost");
-  await app.close();app=await startServer({connectionString:process.env.TEST_DATABASE_URL,attestationKey:key,port:0,host:"127.0.0.1"});base=`http://127.0.0.1:${app.server.address().port}`;
+  await app.close();app=await startServer({connectionString:process.env.TEST_DATABASE_URL,attestationKey:key,reviewToken,origin,port:0,host:"127.0.0.1"});base=`http://127.0.0.1:${app.server.address().port}`;
   assert.equal((await get(`/api/evidence/${factory.control.evidenceId}`)).status,200);
   assert.equal((await get(`/api/evidence/${factory.control.evidenceId}/replay`)).data.result.matches,false);
   const results=await Promise.all([submit(payment),submit(payment)]);assert.ok(results.every(x=>x.data.response==="accepted"));
@@ -53,8 +59,34 @@ test("database gate, retry, concurrency and restart recovery",{skip:!process.env
   assert.equal((await submitNew({...payment,lost:true})).data.response,'outcome-unknown');
   assert.equal((await submitNew(payment)).data.response,'outcome-unknown');
   assert.equal((await submitNew({...payment,reconcile:true,lost:true})).data.response,'outcome-unknown');
-  await app.close();app=await startServer({connectionString:process.env.TEST_DATABASE_URL,attestationKey:key,port:0,host:'127.0.0.1'});base=`http://127.0.0.1:${app.server.address().port}`;
+  await app.close();app=await startServer({connectionString:process.env.TEST_DATABASE_URL,attestationKey:key,reviewToken,origin,port:0,host:'127.0.0.1'});base=`http://127.0.0.1:${app.server.address().port}`;
   assert.equal((await submitNew({...payment,reconcile:true})).data.response,'accepted');
   assert.equal((await get(`/api/session/${newSession}`)).data.payments.length,1);
+  assert.equal((await get('/api/private/review')).status,401);
+  const login=await fetch(base+'/api/private/login',{method:'POST',headers:{'content-type':'application/json','origin':origin},body:JSON.stringify({token:reviewToken})});assert.equal(login.status,200);const cookie=login.headers.get('set-cookie').split(';')[0];
+  const privateCall=async(path,body,overrideOrigin=origin)=>{const r=await fetch(base+path,{method:body?'POST':'GET',headers:{cookie,origin:overrideOrigin,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,data:await r.json()}};
+  const workspace=await privateCall('/api/private/review');assert.equal(workspace.status,200);const candidate=workspace.data.releases[0];const payload={releaseId:candidate.id,evidenceId:candidate.evidenceId};
+  assert.equal((await privateCall('/api/private/promote',payload)).status,409);
+  assert.equal((await privateCall('/api/private/decision',{...payload,decision:'approved',note:'test'},'https://attacker.invalid')).status,403);
+  assert.equal((await privateCall('/api/private/decision',{...payload,decision:'rejected',note:'test rejection'})).status,201);
+  assert.equal((await privateCall('/api/private/promote',payload)).status,409);
+  assert.equal((await privateCall('/api/private/decision',{...payload,evidenceId:'0',decision:'approved',note:'stale'})).status,409);
+  const client=new pg.Client({connectionString:process.env.TEST_DATABASE_URL});await client.connect();
+  await client.query("UPDATE sim_evidence SET verification=jsonb_set(verification,'{passed}','false') WHERE id=$1",[candidate.evidenceId]);
+  assert.equal((await privateCall('/api/private/decision',{...payload,decision:'approved',note:'tampered evidence'})).status,409);
+  await client.query('UPDATE sim_evidence SET verification=$1 WHERE id=$2',[candidate.manifest.verification,candidate.evidenceId]);await client.end();
+  assert.equal((await privateCall('/api/private/decision',{...payload,decision:'approved',note:'test approval'})).status,201);
+  const promoted=await privateCall('/api/private/promote',payload);assert.equal(promoted.status,201);assert.ok(verifySignature(null,Buffer.from(canonical(promoted.data.promotion.manifest)),createPublicKey(promoted.data.verificationKey),Buffer.from(promoted.data.promotion.signature,'base64')));
+  assert.equal((await privateCall('/api/private/approved-release')).status,200);
+  assert.equal((await privateCall('/api/private/decision',{...payload,decision:'rejected',note:'revoked'})).status,201);
+  assert.equal((await privateCall('/api/private/approved-release')).status,404);
+  assert.equal((await privateCall('/api/private/decision',{...payload,decision:'approved',note:'approved again'})).status,201);
+  assert.equal((await privateCall('/api/private/promote',payload)).status,201);
+  const snapshot=await privateCall('/api/private/backup');assert.equal(snapshot.status,200);assert.ok(snapshot.data.tables.review_promotions.length);assert.equal(snapshot.data.tables.review_sessions,undefined);
+  if(process.env.TEST_RESTORE_DATABASE_URL){const dir=await mkdtemp(join(tmpdir(),'payment-backup-test-'));const file=join(dir,'backup.json');await writeFile(file,JSON.stringify(snapshot.data),{mode:0o600});const restored=spawnSync(process.execPath,['tools/restore-backup.js',file],{encoding:'utf8',env:{...process.env,RESTORE_DATABASE_URL:process.env.TEST_RESTORE_DATABASE_URL,CONFIRM_EMPTY_RESTORE:'yes'}});assert.equal(restored.status,0,restored.stderr);const target=new pg.Client({connectionString:process.env.TEST_RESTORE_DATABASE_URL});await target.connect();assert.equal(Number((await target.query('SELECT COUNT(*) FROM review_promotions')).rows[0].count),snapshot.data.tables.review_promotions.length);await target.end();const refused=spawnSync(process.execPath,['tools/restore-backup.js',file],{encoding:'utf8',env:{...process.env,RESTORE_DATABASE_URL:process.env.TEST_RESTORE_DATABASE_URL,CONFIRM_EMPTY_RESTORE:'yes'}});assert.notEqual(refused.status,0);}
+  await app.close();app=await startServer({connectionString:process.env.TEST_DATABASE_URL,attestationKey:key,reviewToken,origin,port:0,host:'127.0.0.1'});base=`http://127.0.0.1:${app.server.address().port}`;
+  assert.ok((await privateCall('/api/private/review')).data.promotions.length);
+  assert.equal((await privateCall('/api/private/approved-release')).status,200);
+  assert.equal((await privateCall('/api/private/logout',{})).status,200);assert.equal((await privateCall('/api/private/review')).status,401);
  } finally {await app.close();}
 });
