@@ -1,0 +1,14 @@
+import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { verifyBundle } from '../runtime_server/verify-bundle.js';
+import { generate } from '../engine/generator.js';
+const [bundlePath,keyPath]=process.argv.slice(2);
+if(!bundlePath || !keyPath) throw Error('Usage: node tools/reproduce-bundle.js archived-bundle.json trusted-public-key.pem');
+const bundle=JSON.parse(await readFile(bundlePath,'utf8'));
+const key=await readFile(keyPath,'utf8');await verifyBundle(bundle,key);
+const digest=createHash('sha256').update(await readFile(new URL('../engine/generator.js',import.meta.url))).digest('hex');
+if(digest!==bundle.release.manifest.fileHashes['engine/generator.js'])throw Error('Generator does not match archived release');
+const spec=JSON.parse(bundle.sources['engine/spec-unknown.json']);
+const equal=(a,b)=>JSON.stringify(a,(_k,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([x],[y])=>x.localeCompare(y))):v)===JSON.stringify(b,(_k,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([x],[y])=>x.localeCompare(y))):v);
+if(!generate(spec).some(candidate=>equal(candidate,bundle.release.manifest.program)))throw Error('Rebuilt candidate differs');
+console.log(`Verified and regenerated candidate ${bundle.release.id}. Key trust must be established independently.`);

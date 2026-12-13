@@ -3,7 +3,7 @@ import { createHash, createPrivateKey, createPublicKey, sign, verify as verifySi
 import { generate } from "../engine/generator.js";
 import { verify } from "../engine/checker.js";
 const hash = value => createHash("sha256").update(value).digest("hex");
-export const boundFiles = ["engine/spec.json","engine/spec-unknown.json","engine/generator.js","engine/interpreter.js","engine/checker.js","server/releases.js","server/store.js","server/auth.js","server/http.js","server/start.js","runtime_server/verify-bundle.js","runtime_server/app.js","runtime_server/start.js",".node-version","package.json","package-lock.json"];
+export const boundFiles = ["engine/spec.json","engine/spec-unknown.json","engine/generator.js","engine/interpreter.js","engine/checker.js","server/releases.js","server/store.js","server/auth.js","server/http.js","server/start.js","runtime_server/verify-bundle.js","runtime_server/app.js","runtime_server/start.js","tools/reproduce-bundle.js",".node-version","package.json","package-lock.json"];
 export async function releaseSources() {const sources={};for(const file of boundFiles)sources[file]=await readFile(new URL(`../${file}`,import.meta.url),'utf8');return sources;}
 export function publicKey(key) { return createPublicKey(createPrivateKey(Buffer.from(key,"base64").toString("utf8"))).export({type:"spki",format:"pem"}).toString(); }
 export function attest(id,key) { const privateKey=createPrivateKey(Buffer.from(key,"base64").toString("utf8"));if(privateKey.asymmetricKeyType!=="ed25519")throw Error("Expected an Ed25519 key");return sign(null,Buffer.from(`simulation-release/2:${id}`),privateKey).toString("base64"); }
