@@ -1,18 +1,33 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { verifyCandidate, synthesizeCandidates } from "../src/verifier.js";
-import { createRuntime } from "../src/runtime.js";
+import { buildFactory, generate, openReleasedEngine } from "../src/factory.js";
+import { formalSpecification } from "../src/knowledge.js";
 
-test("safe candidate passes bounded release gate", () => assert.equal(verifyCandidate("idempotent-ledger-v1").release, true));
-test("naive candidate is blocked with a counterexample", () => {
-  const result = verifyCandidate("naive-reapply-v1");
-  assert.equal(result.release, false);
-  assert.ok(result.results.find(x => x.id === "duplicate-payment").counterexample);
+test("search generates eight policies and independently finds the passing one", async () => {
+  const reports = await buildFactory();
+  assert.equal(reports.length, 8);
+  assert.equal(reports.filter(x => x.verification.passed).length, 1);
+  assert.equal(reports.find(x => x.verification.passed).verification.checked, 1463);
+  assert.ok(reports.filter(x => !x.verification.passed).every(x => x.verification.counterexample));
 });
-test("lost response retry settles once in safe runtime", () => {
-  const runtime = createRuntime();
-  runtime.submit({ requestId: "r", amount: 1, debtor: "a", creditor: "b" }, { loseResponse: true });
-  runtime.submit({ requestId: "r", amount: 1, debtor: "a", creditor: "b" });
+test("gate blocks failed and modified artifacts", async () => {
+  const reports = await buildFactory();
+  const blocked = reports.find(x => !x.verification.passed), good = reports.find(x => x.verification.passed);
+  await assert.rejects(openReleasedEngine(blocked.artifact, blocked.id), /blocked/);
+  const altered = structuredClone(good.artifact); altered.program.retries = "reapply";
+  await assert.rejects(openReleasedEngine(altered, good.id), /integrity/);
+  const changedSpec = { ...formalSpecification, version: "changed" };
+  await assert.rejects(openReleasedEngine(good.artifact, good.id, changedSpec), /specification/);
+});
+test("released runtime replays lost response without a second settlement", async () => {
+  const good = (await buildFactory()).find(x => x.verification.passed);
+  const runtime = await openReleasedEngine(good.artifact, good.id);
+  const payment = { id: "x", amount: 100, debtor: "a", creditor: "b" };
+  assert.deepEqual(runtime.submit({ ...payment, lost: true }), { response: "lost" });
+  assert.deepEqual(runtime.submit(payment), { response: "accepted" });
   assert.equal(runtime.snapshot().settlements.length, 1);
 });
-test("synthesis exposes compareable candidates", () => assert.equal(synthesizeCandidates().length, 2));
+test("unsupported or incomplete specifications fail closed", () => {
+  assert.throws(() => generate({ ...formalSpecification, properties: [] }), /Unsupported/);
+  assert.throws(() => generate({ ...formalSpecification, maxTraceLength: 4 }), /bounds/);
+});

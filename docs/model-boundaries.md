@@ -1,5 +1,9 @@
-# Model boundaries
+# Simulation model and verification boundaries
 
-This repository is an educational MVP. It simulates messages and a local ledger in memory. No transfer instructions are sent to a bank, FedNow, the Federal Reserve, or any payment network.
+This project models simulated payments only. Amounts are positive integer minor units; a request has an ID, debtor and creditor. A request ID identifies an outcome even if later messages change fields. A valid request is accepted unless the simulated bank fails. A retry replays the first outcome. Invalid or failed requests settle nothing. A lost response hides the result from the caller but does not undo settlement.
 
-The verifier independently executes three finite scenario traces against each candidate. Passing means only that no violation was found in those traces. It is not a mathematical proof over all input sequences and is not an official certification, policy interpretation, security audit, or compliance assessment.
+The specification uses a fixed supported vocabulary. The synthesizer enumerates eight declarative programs in a finite language with three policy choices; it does not generate arbitrary source code or accept arbitrary specifications. The independently authored reference model defines the meanings of the supported properties. Verification compares observable outcomes and settlements across every non-empty trace of length at most three over an eleven-message alphabet: two IDs, normal, lost, failure, zero amount and changed amount variants, plus a missing ID. A passing candidate covers 1,463 traces. A failing candidate stops on its first counterexample. Determinism is checked by executing each trace twice.
+
+The release entry point validates SHA-256 content identifiers, supported programs and specification identity, then reruns verification before loading. This is an in-process application control, not a security boundary against a person controlling the browser or importing the low-level candidate interpreter. No durable release registry or external signature exists. State is in memory and is reset for every demo; no backend bank API is deployed.
+
+The public FedNow link is context only; the simulation assumptions are not sourced official FedNow requirements. No transfer instructions, real money or credentials are sent anywhere. These finite checks are not complete proofs, a security audit, production readiness, FedNow conformance, or Federal Reserve certification.
