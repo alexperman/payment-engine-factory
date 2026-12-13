@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Payment Engine Factory</title><style>
+body{font:16px system-ui;background:#071511;color:#e8f0ec;max-width:1050px;margin:auto;padding:32px}h1{font-size:3rem;margin-bottom:0}section{background:#10251e;border:1px solid #28513f;border-radius:12px;padding:20px;margin:20px 0}button{background:#195d40;color:white;border:0;border-radius:6px;padding:12px;margin:5px;cursor:pointer}pre{background:#04100b;padding:16px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}.warning{color:#ffd987}small{color:#a5c9b5}code{overflow-wrap:anywhere}
+</style></head><body><p>SIMULATION ONLY · NO REAL MONEY · NO BANK CONNECTIONS</p><h1>Payment Engine Factory</h1><p>Generate, verify and release simulated payment engines.</p><p class="warning">Bounded verification is not a complete proof or FedNow certification. Do not enter real payment or personal information.</p>
+<section><h2>Generated releases</h2><div id="releases">Loading…</div></section>
+<section><h2>Simulated bank API</h2><p>Each scenario creates a new isolated test session. Payments are stored in the simulation database.</p><button data-case="duplicate">Duplicate payment</button><button data-case="lost">Lost response and retry</button><button data-case="failure">Bank failure</button><button data-case="changed">Changed payload</button><button data-case="concurrent">Concurrent duplicates</button><pre id="result">Choose a scenario.</pre></section>
+<section><h2>Scope</h2><p>The model is an explicit simulation assumption, not an official FedNow specification. The factory generates two declarative program structures; independent bounded tests check traces of up to three messages. The server gates the generated release against its current trusted code and records the release manifest.</p></section>
+<script type="module">
+const get=async(url,options)=>{const r=await fetch(url,options);const data=await r.json();if(!r.ok)throw Error(data.error||'Request failed');return data};
+const post=(url,data={})=>get(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)});
+const result=document.querySelector('#result'), box=document.querySelector('#releases');
+try {
+ const {releases}=await get('/api/releases');
+ box.textContent='';
+ releases.forEach(r=>{const p=document.createElement('p');p.textContent=`${r.manifest.program.kind} — ${r.passed?'RELEASED':'BLOCKED'} — ${r.manifest.verification.checked} traces — ${r.id}`;box.append(p);});
+ const release=releases.find(r=>r.passed);
+ document.querySelectorAll('button').forEach(b=>b.onclick=async()=>{try{
+  result.textContent='Running…';const {session}=await post('/api/session');
+  const p={id:'sim-payment-1',amount:1725,debtor:'DEMO-A',creditor:'DEMO-B'};
+  const send=payment=>post(`/api/session/${session}/payments`,{releaseId:release.id,payment});let responses=[];
+  if(b.dataset.case==='duplicate') responses=[await send(p),await send(p)];
+  if(b.dataset.case==='lost') responses=[await send({...p,lost:true}),await send(p)];
+  if(b.dataset.case==='failure') responses=[await send({...p,fail:true}),await send(p)];
+  if(b.dataset.case==='changed') responses=[await send(p),await send({...p,amount:1800})];
+  if(b.dataset.case==='concurrent') responses=await Promise.all([send(p),send(p)]);
+  result.textContent=JSON.stringify({session,responses,history:await get(`/api/session/${session}`)},null,2);
+ }catch(e){result.textContent=e.message;}});
+}catch(e){box.textContent=`Unable to load releases: ${e.message}`;}
+</script></body></html>

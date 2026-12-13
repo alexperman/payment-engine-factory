@@ -1,0 +1,13 @@
+{
+  "version": "simulation-state-machine/1.0.0",
+  "source": {"id":"MVP-MODEL-002","path":"docs/model-boundaries.md","status":"simulation-assumption"},
+  "states": ["unseen", "accepted", "rejected"],
+  "transitions": [
+    {"when":"changed-payload", "action":"conflict"},
+    {"when":"recorded", "action":"replay"},
+    {"when":"invalid", "action":"reject-invalid"},
+    {"when":"bank-failure", "action":"reject-bank"},
+    {"when":"otherwise", "action":"accept"}
+  ],
+  "invariants": ["one-settlement-per-id", "replay-original-outcome", "changed-payload-conflicts", "failure-never-settles", "durable-after-restart"]
+}

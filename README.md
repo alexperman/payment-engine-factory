@@ -1,7 +1,7 @@
-# Payment Engine Factory — simulation MVP
+# Payment Engine Factory: simulation slice
 
-This browser demo synthesizes eight small declarative payment policy programs, checks them against an independent reference model, and only loads passing artifacts through its release API. The artifact and specification have SHA-256 content identifiers. The runtime uses a simulated in-memory ledger; it never connects to a bank or sends real money.
+The server reads a versioned simulation state machine, generates ordered-rule and decision-table programs, compares each with an independently authored reference model, and registers passing manifests. Only current, verified server-generated releases are accepted by the simulated bank API. The manifest hashes the spec, generator, interpreter, verifier, server gate, store and lockfile, and records the Node version and bounded results.
 
-Verification exhaustively explores a finite test alphabet up to three messages, not all possible behavior. It is not FedNow certification or a full proof. The limited language, model, trace bounds, release-gate trust boundary and remaining limitations are described in [model boundaries](docs/model-boundaries.md).
+PostgreSQL stores outcomes and release manifests. An advisory transaction lock serializes same-session, same-ID requests; duplicate messages replay the recorded result, changed payloads conflict, and simulated bank rejection is recorded. A lost response does not undo the outcome. Run with `DATABASE_URL` and `npm start`. Run `npm test`; set `TEST_DATABASE_URL` to an isolated PostgreSQL database to include restart, parallel duplicate, conflict and gate integration tests.
 
-Run `npm test`; serve the repository with a static web server to use the UI. The app requires a modern browser with Web Crypto and `structuredClone`.
+See [model boundaries](docs/model-boundaries.md). No real payment, bank connection, certification, or full formal proof is involved. This public simulation is not suitable for real data or production payments.
