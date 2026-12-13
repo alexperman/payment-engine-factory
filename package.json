@@ -6,7 +6,8 @@
   "scripts": {
     "test": "node --test",
     "check": "node --check server/start.js && node --check server/http.js",
-    "start": "node server/start.js"
+    "start": "node server/start.js",
+    "runtime": "node runtime_server/start.js"
   },
   "dependencies": {
     "pg": "^8.23.1"

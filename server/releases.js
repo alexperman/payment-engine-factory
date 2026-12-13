@@ -3,7 +3,8 @@ import { createHash, createPrivateKey, createPublicKey, sign, verify as verifySi
 import { generate } from "../engine/generator.js";
 import { verify } from "../engine/checker.js";
 const hash = value => createHash("sha256").update(value).digest("hex");
-const boundFiles = ["engine/spec.json","engine/spec-unknown.json","engine/generator.js","engine/interpreter.js","engine/checker.js","server/releases.js","server/store.js","server/auth.js","server/http.js","server/start.js","package.json","package-lock.json"];
+export const boundFiles = ["engine/spec.json","engine/spec-unknown.json","engine/generator.js","engine/interpreter.js","engine/checker.js","server/releases.js","server/store.js","server/auth.js","server/http.js","server/start.js","runtime_server/verify-bundle.js","runtime_server/app.js","runtime_server/start.js",".node-version","package.json","package-lock.json"];
+export async function releaseSources() {const sources={};for(const file of boundFiles)sources[file]=await readFile(new URL(`../${file}`,import.meta.url),'utf8');return sources;}
 export function publicKey(key) { return createPublicKey(createPrivateKey(Buffer.from(key,"base64").toString("utf8"))).export({type:"spki",format:"pem"}).toString(); }
 export function attest(id,key) { const privateKey=createPrivateKey(Buffer.from(key,"base64").toString("utf8"));if(privateKey.asymmetricKeyType!=="ed25519")throw Error("Expected an Ed25519 key");return sign(null,Buffer.from(`simulation-release/2:${id}`),privateKey).toString("base64"); }
 export function validAttestation(id,signature,key) { try {return verifySignature(null,Buffer.from(`simulation-release/2:${id}`),publicKey(key),Buffer.from(signature,"base64"));} catch {return false;} }
@@ -16,7 +17,7 @@ export async function makeReleases(signingKey) {
   return specs.flatMap(spec=>generate(spec).map(program => {
     const result=verify(program,spec.states.includes("outcome-unknown"));
     const manifest={schema:"simulation-release/2",specVersion:spec.version,program,fileHashes,node:process.versions.node,signerKeyFingerprint:signingKey ? hash(publicKey(signingKey)) : null,verification:result};
-    return {id:hash(JSON.stringify(manifest)),manifest,passed:result.passed};
+    return {id:hash(canonical(manifest)),manifest,passed:result.passed};
   }));
 }
 export function makeControl(releases) {

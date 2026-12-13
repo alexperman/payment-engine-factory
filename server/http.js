@@ -1,13 +1,13 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { randomUUID, verify as verifySignature } from "node:crypto";
-import { makeReleases, makeControl, attest, validAttestation, publicKey, signPromotion } from "./releases.js";
+import { makeReleases, makeControl, attest, validAttestation, publicKey, signPromotion, releaseSources } from "./releases.js";
 import { makeStore, decisionFingerprint } from "./store.js";
 import { replay, verify } from "../engine/checker.js";
 import { cookie, digest, newSession, sameOrigin, tokenMatches } from './auth.js';
 const canonical=x=>JSON.stringify(x,(_k,v)=>v && typeof v==='object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))) : v);
 
-export async function startServer({ connectionString=process.env.DATABASE_URL, attestationKey=process.env.RELEASE_SIGNING_KEY, reviewToken=process.env.REVIEW_ACCESS_TOKEN, origin=process.env.REVIEW_ORIGIN || process.env.RENDER_EXTERNAL_URL, port=Number(process.env.PORT || 3000), host="0.0.0.0" }={}) {
+export async function startServer({ connectionString=process.env.DATABASE_URL, attestationKey=process.env.RELEASE_SIGNING_KEY, reviewToken=process.env.REVIEW_ACCESS_TOKEN, runtimeToken=process.env.RUNTIME_HANDOFF_TOKEN, origin=process.env.REVIEW_ORIGIN || process.env.RENDER_EXTERNAL_URL, port=Number(process.env.PORT || 3000), host="0.0.0.0" }={}) {
   if(!attestationKey) throw new Error("RELEASE_SIGNING_KEY is required");
   const verificationKey=publicKey(attestationKey);
   const store=makeStore(connectionString); await store.init();
@@ -28,6 +28,13 @@ export async function startServer({ connectionString=process.env.DATABASE_URL, a
   const approved=new Map(releases.filter(x=>x.passed && x.attested).map(x=>[x.id,x]));
   const html=await readFile(new URL("../web/index.html",import.meta.url));
   const reviewHtml=await readFile(new URL('../web/review.html',import.meta.url));
+  async function approvedRelease() {
+    const decisions=await store.decisions(),promotions=await store.promotions(),d=decisions[0],p=promotions.find(x=>String(x.decision_id)===String(d?.id));const release=approved.get(p?.release_id);
+    const expected=p && d && {schema:'reviewed-simulation-promotion/1',requirementId:'MVP-UNKNOWN-001',specHash:p.spec_hash,releaseId:p.release_id,evidenceId:String(p.evidence_id),decisionId:String(p.decision_id),decisionDigest:decisionFingerprint(d)};
+    if(!d || d.decision!=='approved' || !p || !release || d.release_id!==p.release_id || d.spec_hash!==p.spec_hash || String(d.evidence_id)!==String(p.evidence_id) || p.spec_hash!==release.manifest.fileHashes['engine/spec-unknown.json'] || String(p.evidence_id)!==release.evidenceId || canonical(p.manifest)!==canonical(expected) || !verifySignature(null,Buffer.from(canonical(p.manifest)),verificationKey,Buffer.from(p.signature,'base64'))) return null;
+    const ev=await store.evidence(release.evidenceId);if(!ev || canonical(ev.verification)!==canonical(release.manifest.verification) || canonical(ev.candidate)!==canonical(release.manifest.program) || canonical(ev.code_hashes)!==canonical(release.manifest.fileHashes))return null;
+    return {release,promotion:p,decision:d,evidence:ev};
+  }
   const server=http.createServer(async(req,res)=> {
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Strict-Transport-Security','max-age=31536000');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     const json=(code,data)=>{res.writeHead(code,{"content-type":"application/json","cache-control":"no-store"});res.end(JSON.stringify(data));};
@@ -35,6 +42,11 @@ export async function startServer({ connectionString=process.env.DATABASE_URL, a
       const url=new URL(req.url,"http://localhost");
       if(req.method==="GET" && url.pathname==="/") {res.writeHead(200,{"content-type":"text/html; charset=utf-8"});res.end(html);return;}
       if(req.method==='GET' && url.pathname==='/review') {res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});res.end(reviewHtml);return;}
+      if(req.method==='GET' && url.pathname==='/api/runtime/bundle') {
+        const bearer=(req.headers.authorization||'').replace(/^Bearer /,'');if(!tokenMatches(bearer,runtimeToken)){json(401,{error:'Runtime authentication required'});return;}
+        const selected=await approvedRelease();const bundle=selected && await store.bundle(selected.promotion.id);if(!bundle){json(404,{error:'No current approved bundle'});return;}
+        json(200,bundle);return;
+      }
       if(url.pathname.startsWith('/api/private/')) {
         if(req.method!=='GET' && !sameOrigin(req,origin)) {json(403,{error:'Origin not allowed'});return;}
         if(req.method==='POST' && url.pathname==='/api/private/login') {
@@ -47,12 +59,9 @@ export async function startServer({ connectionString=process.env.DATABASE_URL, a
         if(req.method==='POST' && url.pathname==='/api/private/logout'){await store.deleteSession(digest(token+reviewToken));res.setHeader('Set-Cookie','review_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0');json(200,{ok:true});return;}
         if(req.method==='GET' && url.pathname==='/api/private/review'){json(200,{review,releases:releases.filter(r=>r.manifest.program.unknown),decisions:await store.decisions(),promotions:await store.promotions()});return;}
         if(req.method==='GET' && url.pathname==='/api/private/approved-release') {
-          const decisions=await store.decisions(),promotions=await store.promotions(),d=decisions[0],p=promotions.find(x=>String(x.decision_id)===String(d?.id));const release=approved.get(p?.release_id);
-          const expected=p && d && {schema:'reviewed-simulation-promotion/1',requirementId:'MVP-UNKNOWN-001',specHash:p.spec_hash,releaseId:p.release_id,evidenceId:String(p.evidence_id),decisionId:String(p.decision_id),decisionDigest:decisionFingerprint(d)};
-          if(!d || d.decision!=='approved' || !p || !release || d.release_id!==p.release_id || d.spec_hash!==p.spec_hash || String(d.evidence_id)!==String(p.evidence_id) || p.spec_hash!==release.manifest.fileHashes['engine/spec-unknown.json'] || String(p.evidence_id)!==release.evidenceId || canonical(p.manifest)!==canonical(expected) || !verifySignature(null,Buffer.from(canonical(p.manifest)),verificationKey,Buffer.from(p.signature,'base64'))){json(404,{error:'No current approved release'});return;}
-          const ev=await store.evidence(release.evidenceId);if(!ev || canonical(ev.verification)!==canonical(release.manifest.verification) || canonical(ev.candidate)!==canonical(release.manifest.program) || canonical(ev.code_hashes)!==canonical(release.manifest.fileHashes)){json(409,{error:'Approved evidence is no longer valid'});return;}
-          json(200,{release,promotion:p,verificationKey});return;
+          const selected=await approvedRelease();if(!selected){json(404,{error:'No current approved release'});return;}json(200,{...selected,verificationKey});return;
         }
+        const archived=url.pathname.match(/^\/api\/private\/bundles\/(\d+)$/);if(req.method==='GET'&&archived){const bundle=await store.bundle(archived[1]);if(!bundle){json(404,{error:'Bundle not found'});return;}json(200,bundle);return;}
         if(req.method==='GET' && url.pathname==='/api/private/backup'){res.setHeader('Content-Disposition','attachment; filename="payment-factory-backup.json"');json(200,await store.backup());return;}
         if(req.method==='POST' && ['/api/private/decision','/api/private/promote'].includes(url.pathname)) {
           let body='';for await(const chunk of req){body+=chunk;if(body.length>4096)throw Error('Request too large');}const input=JSON.parse(body);const release=approved.get(input.releaseId);
@@ -60,7 +69,7 @@ export async function startServer({ connectionString=process.env.DATABASE_URL, a
           const ev=await store.evidence(release.evidenceId);const result=verify(release.manifest.program,true);
           if(!ev || !result.passed || canonical(ev.candidate)!==canonical(release.manifest.program) || canonical(ev.verification)!==canonical(release.manifest.verification) || canonical(ev.code_hashes)!==canonical(release.manifest.fileHashes) || ev.release_id!==release.id || !validAttestation(release.id,await store.attestation(release.id),attestationKey)){json(409,{error:'Evidence or signature failed verification'});return;}
           if(url.pathname.endsWith('/decision')){if(!['approved','rejected'].includes(input.decision) || typeof input.note!=='string' || input.note.length>1000){json(400,{error:'Invalid decision'});return;}json(201,{decision:await store.decideReview(release,release.evidenceId,input.decision,input.note)});return;}
-          const promotion=await store.promote(release,release.evidenceId,m=>signPromotion(m,attestationKey));if(!promotion){json(409,{error:'Latest review must approve this exact release and evidence'});return;}json(201,{promotion,verificationKey});return;
+          const sources=await releaseSources();const promotion=await store.promote(release,release.evidenceId,m=>signPromotion(m,attestationKey),async(decision,promoted)=>({schema:'simulation-release-bundle/1',release:{id:release.id,manifest:release.manifest,signature:release.signature},promotion:{manifest:promoted.manifest,signature:promoted.signature},decision,evidence:ev,sources}));if(!promotion){json(409,{error:'Latest review must approve this exact release and evidence'});return;}json(201,{promotion,verificationKey});return;
         }
         json(404,{error:'Not found'});return;
       }

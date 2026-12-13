@@ -7,3 +7,5 @@ PostgreSQL stores outcomes, release manifests and verification evidence, includi
 See [model boundaries](docs/model-boundaries.md). No real payment, bank connection, certification, or full formal proof is involved. This public simulation is not suitable for real data or production payments.
 
 For the single-owner authenticated review workflow, signed promotion gate, and manual backup/restore instructions, see [review and backup](docs/review-and-backup.md). Configure `REVIEW_ACCESS_TOKEN` and `REVIEW_ORIGIN` in addition to the database and signing key. Review access is a shared owner credential, not individual identity or MFA.
+
+The separate simulation runtime starts with `npm run runtime`, using `DATABASE_URL`, `FACTORY_URL`, `RUNTIME_HANDOFF_TOKEN` and a separately pinned `FACTORY_PUBLIC_KEY` PEM. The factory uses the same handoff token. No current approval means the runtime waits and fails closed. Releases contain recorded source files, dependency lockfile and Node version, but not an offline copy of the Node binary or downloaded dependencies. See the review and backup guide for limits, revocation semantics and retention.
