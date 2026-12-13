@@ -11,8 +11,9 @@ export function payload(request) { return JSON.stringify([request.amount, reques
 export function decide(program, prior, request) {
   const fingerprint = payload(request);
   const valid = typeof request.id === "string" && request.id.length > 0 && request.id.length <= 80 && Number.isSafeInteger(request.amount) && request.amount > 0 && typeof request.debtor === "string" && !!request.debtor && typeof request.creditor === "string" && !!request.creditor;
-  if(request.reconcile === true && !prior) return {status:"not-found", save:false};
-  const action = actionFor(program, {"changed-payload":!!prior && prior.payload !== fingerprint, "recorded-unknown-and-reconcile":!!prior && prior.client_state === "outcome-unknown" && request.reconcile === true, "recorded-unknown":!!prior && prior.client_state === "outcome-unknown", "recorded":!!prior, "invalid":!valid, "bank-failure":request.fail === true, "otherwise":true});
+  if(request.reconcile === true && !prior && !program.explicitInquiry) return {status:"not-found", save:false};
+  const action = actionFor(program, {"changed-payload":!!prior && prior.payload !== fingerprint, "recorded-unknown-and-reconcile":!!prior && prior.client_state === "outcome-unknown" && request.reconcile === true, "recorded-unknown":!!prior && prior.client_state === "outcome-unknown", "recorded":!!prior, "reconcile-unseen":request.reconcile===true&&!prior, "invalid":!valid, "bank-failure":request.fail === true, "otherwise":true});
+  if (action === "reject-not-found") return {status:"not-found",save:false};
   if (action === "conflict") return {status:"conflict", save:false};
   if (action === "reconcile") return request.lost ? {status:"outcome-unknown",save:false} : {status:prior.status, save:false, reconcile:true};
   if (action === "wait-unknown") return {status:"outcome-unknown", save:false};

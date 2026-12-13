@@ -17,7 +17,8 @@ export const coverage = Object.freeze({
   "changed-payload-conflicts":"bounded reference comparison",
   "failure-never-settles":"bounded reference comparison",
   "durable-after-restart":"database integration test; not part of bounded checker",
-  "unknown-until-reconciled":"bounded reference comparison for outcome-unknown model"
+  "unknown-until-reconciled":"bounded reference comparison for outcome-unknown model",
+  "unmatched-inquiry-never-pays":"bounded reference comparison including unmatched inquiry"
 });
 export function replay(program, trace, unknown=!!program.unknown) {
   const actual=new Map(), expected=new Map(), steps=[];

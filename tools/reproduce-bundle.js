@@ -8,7 +8,7 @@ const bundle=JSON.parse(await readFile(bundlePath,'utf8'));
 const key=await readFile(keyPath,'utf8');await verifyBundle(bundle,key);
 const digest=createHash('sha256').update(await readFile(new URL('../engine/generator.js',import.meta.url))).digest('hex');
 if(digest!==bundle.release.manifest.fileHashes['engine/generator.js'])throw Error('Generator does not match archived release');
-const spec=JSON.parse(bundle.sources['engine/spec-unknown.json']);
+const spec=JSON.parse(bundle.sources[bundle.release.manifest.program.explicitInquiry?'engine/spec-status-inquiry.json':'engine/spec-unknown.json']);
 const equal=(a,b)=>JSON.stringify(a,(_k,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([x],[y])=>x.localeCompare(y))):v)===JSON.stringify(b,(_k,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([x],[y])=>x.localeCompare(y))):v);
 if(!generate(spec).some(candidate=>equal(candidate,bundle.release.manifest.program)))throw Error('Rebuilt candidate differs');
 console.log(`Verified and regenerated candidate ${bundle.release.id}. Key trust must be established independently.`);

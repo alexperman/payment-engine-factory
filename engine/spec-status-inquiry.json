@@ -1,0 +1,16 @@
+{
+  "version": "simulation-state-machine/1.2.0",
+  "source": {"id":"MVP-STATUS-001","path":"docs/model-boundaries.md","status":"proposed-simulation-assumption","review":"Pending owner review; simulation only"},
+  "states": ["unseen", "accepted", "rejected", "outcome-unknown"],
+  "transitions": [
+    {"when":"changed-payload", "action":"conflict"},
+    {"when":"recorded-unknown-and-reconcile", "action":"reconcile"},
+    {"when":"recorded-unknown", "action":"wait-unknown"},
+    {"when":"recorded", "action":"replay"},
+    {"when":"reconcile-unseen", "action":"reject-not-found"},
+    {"when":"invalid", "action":"reject-invalid"},
+    {"when":"bank-failure", "action":"reject-bank"},
+    {"when":"otherwise", "action":"accept"}
+  ],
+  "invariants": ["one-settlement-per-id", "replay-original-outcome", "changed-payload-conflicts", "failure-never-settles", "durable-after-restart", "unknown-until-reconciled", "unmatched-inquiry-never-pays"]
+}
